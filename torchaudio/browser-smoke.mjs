@@ -5,10 +5,12 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const fixture = resolve(process.argv[2]);
+const [fixturePath, smokePath, successMarker = 'TORCHAUDIO_OK', ...packages] = process.argv.slice(2);
+if (!fixturePath) throw new Error('Usage: node browser-smoke.mjs FIXTURE [PYTHON_SMOKE [SUCCESS_MARKER [PACKAGE ...]]]');
+const fixture = resolve(fixturePath);
 const playwrightModule = process.env.PLAYWRIGHT_MODULE;
 const { chromium } = await import(playwrightModule ? pathToFileURL(resolve(playwrightModule)) : 'playwright-core');
-const smokeCode = await readFile(new URL('./wheel-smoke.py', import.meta.url), 'utf8');
+const smokeCode = await readFile(smokePath ?? new URL('./wheel-smoke.py', import.meta.url), 'utf8');
 const workerCode = `
   import {loadPyodide} from '/pyodide.mjs';
   self.onmessage = async ({data}) => {
@@ -79,9 +81,10 @@ try {
     worker.postMessage(source);
   }), smokeCode);
   assert.equal(probe.ok, true, probe.error);
-  assert.ok(messages.some(message => message.includes('TORCHAUDIO_OK')), 'Smoke returned no Python verification');
-  assert.ok([...served].some(name => name.startsWith('torch-') && name.endsWith('.whl')));
-  assert.ok([...served].some(name => name.startsWith('torchaudio-') && name.endsWith('.whl')));
+  assert.ok(messages.some(message => message.includes(successMarker)), 'Smoke returned no Python verification');
+  for (const name of packages.length ? packages : ['torch', 'torchaudio']) {
+    assert.ok([...served].some(file => file.startsWith(name + '-') && file.endsWith('.whl')), name);
+  }
   console.log(JSON.stringify({status:'pass', chromium:browser.version(), served:[...served].sort()}));
 } finally {
   await browser?.close();
