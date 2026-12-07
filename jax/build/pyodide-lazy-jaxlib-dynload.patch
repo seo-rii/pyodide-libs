@@ -1,0 +1,107 @@
+diff --git a/jaxlib/init.py b/jaxlib/init.py
+--- a/jaxlib/init.py
++++ b/jaxlib/init.py
+@@ -19,7 +19,36 @@
+ import sys
+ 
+ if sys.platform == "emscripten":
++  import importlib.abc
++  import importlib.machinery
++  import importlib.util
+   import os
++
++  # Pyodide eagerly opens all .so files in a wheel before Python imports
++  # this package. These extensions use a private suffix so that _jax can
++  # export the facade symbols first, using CPython's normal extension loader.
++  _extension_suffix = ".jax-ext.wasm"
++  _package_root = os.path.dirname(__file__)
++  _module_prefix = __name__ + "."
++
++  class _WasmExtensionFinder(importlib.abc.MetaPathFinder):
++
++    def find_spec(self, fullname, path=None, target=None):
++      if path is None or not fullname.startswith(_module_prefix):
++        return None
++      parts = fullname[len(_module_prefix):].split(".")
++      if not all(part.isidentifier() for part in parts):
++        return None
++      filename = os.path.join(_package_root, *parts) + _extension_suffix
++      if not os.path.isfile(filename):
++        return None
++      loader = importlib.machinery.ExtensionFileLoader(fullname, filename)
++      return importlib.util.spec_from_file_location(
++          fullname, filename, loader=loader
++      )
++
++  if os.path.isfile(os.path.join(_package_root, "_jax" + _extension_suffix)):
++    sys.meta_path.append(_WasmExtensionFinder())
+ 
+   _dlopen_flags = sys.getdlopenflags()
+   try:
+diff --git a/jaxlib/setup.py b/jaxlib/setup.py
+--- a/jaxlib/setup.py
++++ b/jaxlib/setup.py
+@@ -78,6 +78,7 @@
+     package_data={
+         'jaxlib': [
+             '*.so',
++            '*.jax-ext.wasm',
+             '*.dylib',
+             '*.dll',
+             '*.pyd*',
+@@ -99,6 +100,7 @@
+             'mlir/_mlir_libs/*.dll',
+             'mlir/_mlir_libs/*.dylib',
+             'mlir/_mlir_libs/*.so',
++            'mlir/_mlir_libs/*.jax-ext.wasm',
+             'mlir/_mlir_libs/*.pyd',
+             'mlir/_mlir_libs/*.py',
+             'mlir/_mlir_libs/*.pyi',
+diff --git a/jaxlib/wasm/BUILD.bazel b/jaxlib/wasm/BUILD.bazel
+--- a/jaxlib/wasm/BUILD.bazel
++++ b/jaxlib/wasm/BUILD.bazel
+@@ -298,25 +298,25 @@
+         "//jaxlib/tools:LICENSE.txt",
+     ],
+     extensions = {
+-        ":jax-extension-wasm": "jaxlib/_jax.so",
+-        ":xla-extension-wasm": "jaxlib/_xla.so",
+-        ":hlo-extension-wasm": "jaxlib/_hlo.so",
+-        ":ifrt-proxy-extension-wasm": "jaxlib/_ifrt_proxy.so",
+-        ":cpu-feature-guard-extension-wasm": "jaxlib/cpu_feature_guard.so",
+-        ":lapack-extension-wasm": "jaxlib/cpu/_lapack.so",
+-        ":sparse-extension-wasm": "jaxlib/cpu/_sparse.so",
+-        ":utils-extension-wasm": "jaxlib/utils.so",
+-        ":weakref-lru-cache-extension-wasm": "jaxlib/weakref_lru_cache.so",
+-        ":pretty-printer-extension-wasm": "jaxlib/_pretty_printer.so",
+-        ":profiler-extension-wasm": "jaxlib/_profiler.so",
+-        ":profile-data-extension-wasm": "jaxlib/_profile_data.so",
+-        ":mlir-extension-wasm": "jaxlib/mlir/_mlir_libs/_mlir.so",
+-        ":jax-mlir-ext-extension-wasm": "jaxlib/mlir/_mlir_libs/_jax_mlir_ext.so",
+-        ":chlo-extension-wasm": "jaxlib/mlir/_mlir_libs/_chlo.so",
+-        ":stablehlo-extension-wasm": "jaxlib/mlir/_mlir_libs/_stablehlo.so",
+-        ":sdy-extension-wasm": "jaxlib/mlir/_mlir_libs/_sdy.so",
+-        ":sdy-mpmd-extension-wasm": "jaxlib/mlir/_mlir_libs/_sdyMpmd.so",
+-        ":mlir-hlo-extension-wasm": "jaxlib/mlir/_mlir_libs/_mlirHlo.so",
++        ":jax-extension-wasm": "jaxlib/_jax.jax-ext.wasm",
++        ":xla-extension-wasm": "jaxlib/_xla.jax-ext.wasm",
++        ":hlo-extension-wasm": "jaxlib/_hlo.jax-ext.wasm",
++        ":ifrt-proxy-extension-wasm": "jaxlib/_ifrt_proxy.jax-ext.wasm",
++        ":cpu-feature-guard-extension-wasm": "jaxlib/cpu_feature_guard.jax-ext.wasm",
++        ":lapack-extension-wasm": "jaxlib/cpu/_lapack.jax-ext.wasm",
++        ":sparse-extension-wasm": "jaxlib/cpu/_sparse.jax-ext.wasm",
++        ":utils-extension-wasm": "jaxlib/utils.jax-ext.wasm",
++        ":weakref-lru-cache-extension-wasm": "jaxlib/weakref_lru_cache.jax-ext.wasm",
++        ":pretty-printer-extension-wasm": "jaxlib/_pretty_printer.jax-ext.wasm",
++        ":profiler-extension-wasm": "jaxlib/_profiler.jax-ext.wasm",
++        ":profile-data-extension-wasm": "jaxlib/_profile_data.jax-ext.wasm",
++        ":mlir-extension-wasm": "jaxlib/mlir/_mlir_libs/_mlir.jax-ext.wasm",
++        ":jax-mlir-ext-extension-wasm": "jaxlib/mlir/_mlir_libs/_jax_mlir_ext.jax-ext.wasm",
++        ":chlo-extension-wasm": "jaxlib/mlir/_mlir_libs/_chlo.jax-ext.wasm",
++        ":stablehlo-extension-wasm": "jaxlib/mlir/_mlir_libs/_stablehlo.jax-ext.wasm",
++        ":sdy-extension-wasm": "jaxlib/mlir/_mlir_libs/_sdy.jax-ext.wasm",
++        ":sdy-mpmd-extension-wasm": "jaxlib/mlir/_mlir_libs/_sdyMpmd.jax-ext.wasm",
++        ":mlir-hlo-extension-wasm": "jaxlib/mlir/_mlir_libs/_mlirHlo.jax-ext.wasm",
+     },
+ )
+ 

@@ -1,0 +1,11 @@
+--- a/jaxlib/jax.bzl
++++ b/jaxlib/jax.bzl
+@@ -462,7 +462,7 @@
+     build_source_package_only = ctx.attr.build_source_package_only
+     editable = ctx.attr.editable
+     platform_name = ctx.attr.platform_name
+-    if platform_name == "Emscripten" and (not platform_tag.startswith("emscripten_") or not platform_tag.endswith("_" + cpu)):
++    if platform_name == "Emscripten" and (not (platform_tag.startswith("emscripten_") or platform_tag == "pyemscripten_2026_0_wasm32") or not platform_tag.endswith("_" + cpu)):
+         fail("Set --//jaxlib/tools:platform_tag for the target Emscripten version and {}".format(cpu))
+ 
+     output_dir_path = ""

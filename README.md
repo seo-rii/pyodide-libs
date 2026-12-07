@@ -7,7 +7,7 @@ target is Pyodide 314.0.7 with CPython 3.14.2, Emscripten 5.0.3, and
 | Library | Status on this target |
 | --- | --- |
 | [TorchVision](torchvision/) | CPU operators and image codecs validated in Chromium. |
-| [JAX](jax/) | Experimental. The published Forge binary is not compatible with this Pyodide runtime. No Pyodide wheel is provided. |
+| [JAX](jax/) | Source-built JAX 0.11.2.dev20260824 wheels passed CPU JIT, differentiation, LAPACK, and BF16 in Chromium through wasm-idle 1.6.0. |
 
 Each port documents its upstream source, target, build inputs, and verification.
 Generated files, upstream archives, SDKs, and private test logs are not stored

@@ -1,15 +1,16 @@
-# JAX on Pyodide: port investigation
+# JAX on Pyodide
 
-**Experimental diagnostics only. There is no Pyodide JAX wheel here.** The
-published Emscripten Forge wasm32 build of JAX
-`0.11.2.dev20260824` is built for Emscripten **6.0.8**. These probes use
-Pyodide **314.0.7**, CPython **3.14.2**, Emscripten **5.0.3**,
-`pyemscripten_2026_0_wasm32`. Matching the Python version is not sufficient.
-The Forge binaries and their original Emscripten wheel metadata are unchanged.
-They are unpacked in a throwaway, loopback-only Chromium Worker, not installed
-as supported Pyodide packages.
+JAX and `jaxlib` `0.11.2.dev20260824` built from the pinned sources pass
+normal wheel installation and CPU execution in Chromium through wasm-idle
+1.6.0 on Pyodide 314.0.7. The port targets CPython 3.14.2, Emscripten
+5.0.3, and `pyemscripten_2026_0_wasm32`. See the
+[build notes](build/README.md) and [wheel checks](release-check/README.md).
 
-## Findings
+## Original Forge diagnostics
+
+The published Emscripten Forge wasm32 binary of the same JAX version uses
+Emscripten 6.0.8. The experiments below unpack that binary and its original
+wheel metadata in an isolated Chromium Worker running Pyodide 314.0.7.
 
 | Probe on Pyodide 314.0.7 | Result |
 | --- | --- |
@@ -56,6 +57,52 @@ node browser-probe.mjs compatibility --personality-bridge /tmp/jax-side-module/p
 node browser-probe.mjs compatibility --async --personality-bridge /tmp/jax-side-module/personality-bridge.wasm
 ```
 
+## Native module and application session checks
+
+JAX's `_lapack`, `_sparse`, and `cpu_feature_guard` were rebuilt with the
+Emscripten 5.0.3 ABI and loaded on stock Pyodide through
+[the native extension recipe](build/native-extensions/README.md).
+JIT tests using the rebuilt LAPACK and sparse kernels against the Forge
+core passed on CPU, without a JavaScript f2c layer. The latter combination
+remains a diagnostic hybrid and still needs the exception bridge for the
+Forge core.
+
+The [published wasm-idle 1.6.0 PythonSession probe](native-compat/README.md)
+also passed independent cells, native `IndexError` recovery, and reset into
+a new Worker with the rebuilt LAPACK module. This was a local test with
+explicitly provided inputs, not an addon installation in Trinity.
+
+### BF16 scalar broadcast in the original Forge binary
+
+The current Forge core aborts in LLVM instruction selection for BF16 scalar
+broadcast in the stock Pyodide worker, including direct
+`jnp.ones((4, 3), dtype=jnp.bfloat16)` and JIT broadcast of a BF16 input.
+Wasm frames resolve to `llvm::SelectionDAGISel::CannotYetSelect` and
+`llvm::report_fatal_error`. Float32 FFT and convolution, BF16 arange and
+reshape, compiled float32-to-BF16 conversion, and host-fed BF16 matmul
+pass as independent tests. Broadcast of float32 ones followed by a
+separately compiled BF16 conversion passes. This narrower success is not
+a replacement for fixing BF16 broadcast in the backend.
+
+Disabling XLA backend optimization and rewriting the operation as a fused
+uint16 bitcast/broadcast/bitcast did not stop the trap. Emitting the final
+CPU IR separately showed that wasm32 LLVM instruction selection could not
+lower a BF16 load used directly by BF16 stores. The
+[XLA patch](build/xla-wasm-bf16-storage-copy.patch) lowers only those scalar,
+storage-only operations to 16-bit integer loads and stores before code
+generation. Exact Wasm kernels built from the captured IR passed for
+4×3, 256×256, 49×67, and 1009-element outputs, including signed zero and
+NaN payloads. These kernel tests do not qualify a complete `jaxlib` wheel.
+
+```sh
+node browser-probe.mjs compatibility-bf16-broadcast --personality-bridge /tmp/jax-side-module/personality-bridge.wasm
+```
+
+This negative probe first checks a positive float32-to-BF16 conversion
+and then expects the fatal broadcast trap. Do not treat exit 0 as support
+for the failing operation. The cause has not been checked on the original
+Forge 6.0.8 host, so it is not attributed solely to the Emscripten ABI.
+
 ## Reproduce in Chromium
 
 Use Python 3.10+, `curl`, Node.js 22+, and Chromium with the dependencies
@@ -89,22 +136,21 @@ promise with a bounded `--timeout` in milliseconds. An exit code of 0 means
 the expected diagnostic outcome was seen, including a fatal trap or pending promise for the
 negative cases. A timeout at the expected stage without a captured error is
 reported as a pending promise, not as an observed trap. The JSON records
-distinguish successful computations from expected runtime failures. No result indicates general JAX compatibility.
+distinguish successful computations from expected runtime failures.
 
 ## Source-build status
 
-The Emscripten 5.0.3 compiler built JAX's original
-`jaxlib/wasm/jax_pyinit_stub.c` with the exact Pyodide headers. The wasm32
-object defines `PyInit__jax` and still needs `Wrapped_PyInit__jax` from the
-native implementation. A bounded LLVM 23.1.2 CMake probe timed out during
-feature detection, before producing an LLVM archive. These are partial steps
-only. See [build notes](build/README.md).
+The native wheel contains 19 side modules with 27 verified initialization
+exports. A separate Node probe executed LLVM code generation and LLD
+inside WebAssembly and ran the resulting module. The full Chromium session
+passed JIT differentiation, LAPACK, seeded random sampling, sparse matrix
+multiplication, BF16 scalar broadcasting with exact bit patterns, native
+exception handling, StableHLO export, and a cold Worker restart.
 
 ## Upstream sources
 
-This directory contains diagnostic source only. The fixture script obtains
-the original third-party packages at run time. No third-party wheel, shared
-object, or binary is redistributed here.
+The fixture script downloads the diagnostic inputs and verifies their
+hashes. The repository contains the source patches and tests.
 
 - [JAX fork and pinned source license](https://github.com/anutosh491/jax/blob/cf107153ae460472d4a8ccb426dffd44c8552f95/LICENSE), Apache-2.0
 - [XLA fork and pinned source license](https://github.com/anutosh491/xla/blob/4a3ed06eee75b376e9aab20211e5ee600790a498/LICENSE), Apache-2.0

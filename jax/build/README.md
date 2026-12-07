@@ -69,6 +69,25 @@ Use the `../prepare-fixture.py` runtime files or another verified Pyodide
 314.0.7 runtime directory. Run `npm ci` in `jax/` first. The provider is
 synthetic and must not be bundled with `jaxlib`.
 
+## Load providers before facades in an installed wheel
+
+Pyodide 314.0.7 eagerly opens `.so` files as it installs a wheel. This can
+open a JAX facade before Python has imported `_jax` with `RTLD_GLOBAL`,
+leaving its `Wrapped_PyInit` symbol unresolved. The
+[lazy extension patch](pyodide-lazy-jaxlib-dynload.patch) gives native
+extensions in the Wasm wheel a private `.jax-ext.wasm` suffix and uses
+CPython's `ExtensionFileLoader` to load only files in the JAX package.
+It retains the original provider-first import and restores the previous
+`dlopen` flags afterward. It does not change native desktop wheels or
+require a Pyodide runtime patch.
+
+A small wheel built with the exact target SDK reproduced the failure with
+eager `.so` loading. A separate probe with the patched package initializer
+installed normally on stock Chromium Pyodide, then loaded its provider and
+nested facade with no loader errors. The probes use synthetic extensions.
+The complete source-built wheel also passed the
+[stock session test](../release-check/README.md) with all native modules.
+
 The same miniature link also runs through Bazel 8.7.0 and emsdk 5.0.3.
 `--features=wasm_exceptions` selects the correct C++ exception flags. Use
 local execution for the C++ actions that access the symlinked SDK repository.
@@ -108,7 +127,11 @@ bash llvm/probe-llvm-pyodide.sh "$scratch/source" "$scratch/llvm-wasm-build" /pa
 Use a throwaway copy of the verified runtime fixture for the last step,
 which writes `_llvm_pyprobe.so`. The browser setup is the same as above.
 
-## Work remaining for an actual wheel
+The [target component recipe](llvm/target-components/README.md) advances
+the same ABI to LLVM Core/AsmParser and MLIR IR/Parser. It stages component
+archives only and leaves the full compiler library closure to a larger build.
+
+## Build the complete wheel
 
 1. Make native LLVM/MLIR 23.1.2 and TableGen tools available, then build and
    install target LLVM/MLIR/LLD libraries and MLIR binding sources separately
@@ -126,3 +149,34 @@ which writes `_llvm_pyprobe.so`. The browser setup is the same as above.
 4. Verify native iteration and Python exceptions, then JIT, differentiation,
    seeded random, LAPACK and StableHLO in the real Chromium Worker. A
    successful import or build is not a substitute.
+
+For the pinned source build, apply the JAX side-module link, SciPy f2c,
+[build-time platform tag](jax-pyodide-platform-tag.patch), and
+[lazy extension](pyodide-lazy-jaxlib-dynload.patch) patches to the JAX
+checkout in that order. Apply the
+[installed LLVM only](xla-installed-llvm-only.patch) and
+[BF16 storage](xla-wasm-bf16-storage-copy.patch) patches to the XLA
+checkout. Run Bazel 8.7 with the JAX module pointing at that XLA checkout
+and the matching installed LLVM repository. The real output target is
+`//jaxlib/wasm:jaxlib_wheel_wasm32` with
+`--//jaxlib/tools:platform_tag=pyemscripten_2026_0_wasm32`.
+
+The [installed LLVM bridge patch](llvm/configure-llvm-pyodide-native-archives.patch)
+applies to Forge's pinned `configure_llvm.py`. Pass the required host
+archive names with `--required-native-archives`. The pinned graph needs
+`libLLVMTableGen.a` on the host only. Its Bazel wrapper has no valid
+target link to the host archive. The host HLO operation generator also
+needs the native MLIR development headers and native `libMLIRTableGen.a`.
+For Linux x86-64 these files are in the pinned Conda Forge MLIR 23.1.2
+package `mlir-23.1.2-h02f0aee_0.conda`, with SHA-256
+`647dc58dd60e4ee6837fef7799f9322bd45d251e03fbd010648bf06b5714fdaf`.
+Do not use target MLIR headers or Wasm archives for that host generator.
+Generate the production bridge only after building and checking the
+target archives. A successful configured query does not mean that
+archive bytes are present or linkable.
+
+For the Wasm target, pass the wasm32 memref layout from Forge patch 0006
+to both the MLIR runtime source build and its callers. The separate Forge
+patch 0008 is unnecessary here. The genuine, unpatched `MLIRIR` archive
+built with `LLVM_ENABLE_THREADS=0` returns false for multithreading even
+after explicit requests to enable it, and imports no thread functions.

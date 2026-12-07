@@ -1,0 +1,87 @@
+--- a/xla/backends/cpu/codegen/ir_compiler.cc
++++ b/xla/backends/cpu/codegen/ir_compiler.cc
+@@ -43,8 +43,11 @@
+ #include "llvm/Analysis/TargetLibraryInfo.h"
+ #include "llvm/ExecutionEngine/ExecutionEngine.h"
+ #include "llvm/ExecutionEngine/Orc/Mangling.h"
++#include "llvm/IR/IRBuilder.h"
++#include "llvm/IR/Instructions.h"
+ #include "llvm/IR/LegacyPassManager.h"
+ #include "llvm/IR/Metadata.h"
++#include "llvm/IR/Module.h"
+ #include "llvm/IR/PassManager.h"
+ #include "llvm/IR/Verifier.h"
+ #include "llvm/MC/MCContext.h"
+@@ -287,6 +290,61 @@
+   };
+ }
+ 
++// LLVM's WebAssembly selector cannot lower a bfloat load that feeds a store
++// in another basic block. Use the equivalent integer memory operations for
++// storage-only copies, without round-tripping BF16 payloads through FP32.
++static void LegalizeWasmBfloatStorageCopies(llvm::Module& module) {
++  llvm::SmallVector<llvm::LoadInst*> loads;
++  for (auto& function : module) {
++    for (auto& block : function) {
++      for (auto& instruction : block) {
++        auto* load = llvm::dyn_cast<llvm::LoadInst>(&instruction);
++        if (load != nullptr && load->getType()->isBFloatTy() &&
++            load->isSimple() && !load->use_empty() &&
++            !load->isUsedByMetadata()) {
++          loads.push_back(load);
++        }
++      }
++    }
++  }
++
++  llvm::IRBuilder<> builder(module.getContext());
++  for (auto* load : loads) {
++    llvm::SmallVector<llvm::StoreInst*> stores;
++    for (auto* user : load->users()) {
++      auto* store = llvm::dyn_cast<llvm::StoreInst>(user);
++      if (store == nullptr || !store->isSimple() ||
++          store->getValueOperand() != load) {
++        stores.clear();
++        break;
++      }
++      stores.push_back(store);
++    }
++    if (stores.empty()) {
++      continue;
++    }
++
++    builder.SetInsertPoint(load);
++    auto* bits = builder.CreateAlignedLoad(
++        builder.getInt16Ty(), load->getPointerOperand(), load->getAlign());
++    bits->copyMetadata(*load);
++    bits->setMetadata(llvm::LLVMContext::MD_nofpclass, nullptr);
++    bits->adoptDbgRecords(load->getParent(), load->getIterator(), false);
++    bits->takeName(load);
++
++    for (auto* store : stores) {
++      builder.SetInsertPoint(store);
++      auto* replacement = builder.CreateAlignedStore(
++          bits, store->getPointerOperand(), store->getAlign());
++      replacement->copyMetadata(*store);
++      replacement->adoptDbgRecords(store->getParent(), store->getIterator(),
++                                   false);
++      store->eraseFromParent();
++    }
++    load->eraseFromParent();
++  }
++}
++
+ llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> IrCompiler::operator()(
+     llvm::Module& module) {
+   absl::string_view module_name = module.getName();
+@@ -323,6 +381,10 @@
+     return ir_passes_error;
+   }
+ 
++  if (target_machine->get()->getTargetTriple().isWasm()) {
++    LegalizeWasmBfloatStorageCopies(module);
++  }
++
+   VLOG(3) << "IR after optimizations";
+   XLA_VLOG_LINES(3, llvm_ir::DumpToString(&module));
+ 

@@ -1,0 +1,56 @@
+--- a/configure_llvm.py
++++ b/configure_llvm.py
+@@ -63,6 +63,7 @@
+     parser.add_argument("--output", type=Path, required=True)
+     parser.add_argument("--runtime-sources", type=Path, required=True)
+     parser.add_argument("--python-version", default="3.14")
++    parser.add_argument("--required-native-archives", type=Path)
+     args = parser.parse_args()
+     prefix, native, overlay, output = [
+         p.resolve() for p in (args.prefix, args.native_prefix, args.overlay, args.output)
+@@ -108,6 +109,18 @@
+ ''')
+     libraries = {p.stem[3:]: p for p in (prefix / "lib").glob("*.a")}
+     native_libraries = {p.stem[3:]: p for p in (native / "lib").glob("*.a")}
++    target_names = set(libraries)
++    native_only = set()
++    if args.required_native_archives:
++        for name in args.required_native_archives.read_text().split():
++            if not re.fullmatch(r"lib(?:LLVM|MLIR|lld)[A-Za-z0-9_]+\.a", name):
++                raise RuntimeError(f"Unexpected native archive name: {name!r}")
++            stem = Path(name).stem[3:]
++            if stem not in native_libraries:
++                raise RuntimeError(f"Missing configured native archive dependency: {name}")
++            if stem not in libraries:
++                native_only.add(stem)
++                libraries[stem] = native_libraries[stem]
+     dependencies = export_targets(prefix)
+     aliases = {
+         "AllocationOpInterface": "MLIRBufferizationDialect", "ShapeTransforms": "MLIRShapeOpsTransforms", "CAPICF": "MLIRCAPIControlFlow", "FileCheckLib": "LLVMFileCheck", "ObjCARC": "LLVMObjCARCOpts",
+@@ -145,13 +158,14 @@
+         native_support.append(":" + name)
+     root.append('cc_library(name="headers", hdrs=select({":wasm": glob(["target_include/**/*.h", "target_include/**/*.inc", "target_include/**/*.def"]), "//conditions:default": glob(["native_include/**/*.h", "native_include/**/*.inc", "native_include/**/*.def"])}), includes=select({":wasm": ["target_include"], "//conditions:default": ["native_include"]}))\n')
+     for name, library in sorted(libraries.items()):
+-        root.append(f'cc_import(name="{name}_target", static_library="target_lib/{library.name}")\n')
++        # A missing per-platform archive stays an undefined label. Never
++        # fall back to feeding a Wasm archive to a native host linker, or vice versa.
++        if name in target_names:
++            root.append(f'cc_import(name="{name}_target", static_library="target_lib/{library.name}")\n')
+         native_library = native_libraries.get(name)
+         if native_library:
+             root.append(f'cc_import(name="{name}_native", static_library="native_lib/{native_library.name}")\n')
+-            imports = f'select({{":wasm": [":{name}_target"], "//conditions:default": [":{name}_native"]}})'
+-        else:
+-            imports = f'[":{name}_target"]'
++        imports = f'select({{":wasm": [":{name}_target"], "//conditions:default": [":{name}_native"]}})'
+         deps = []
+         for dep in dependencies.get(name, []):
+             dep = re.sub(r"\$<LINK_ONLY:([^>]+)>", r"\1", dep)
+@@ -263,6 +277,7 @@
+         "prefix": str(prefix), "native_prefix": str(native), "libraries": sorted(libraries),
+         "unmapped_overlay_targets": missing,
+         "core_compilation": False,
++        "native_only_archives": sorted(native_only),
+     }, indent=2) + "\n")
+     print(f"Imported {len(libraries)} archives from {prefix}")
+     print("Unmapped overlay targets:", {k: len(v) for k, v in missing.items()})
