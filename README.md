@@ -7,6 +7,7 @@ target is Pyodide 314.0.7 with CPython 3.14.2, Emscripten 5.0.3, and
 | Library | Status on this target |
 | --- | --- |
 | [TorchAudio](torchaudio/) | CPU filtering, resampling, mel spectrograms, RNN-T and forced alignment validated in Chromium. |
+| [TorchCodec](torchcodec/) | CPU WAV and FLAC audio I/O, including TorchAudio `load` and `save`, validated in Chromium. |
 | [TorchVision](torchvision/) | CPU operators and image codecs validated in Chromium. |
 | [JAX](jax/) | Source-built JAX 0.11.2.dev20260824 wheels passed CPU JIT, differentiation, LAPACK, and BF16 in Chromium through wasm-idle 1.6.0. |
 

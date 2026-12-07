@@ -5,6 +5,9 @@ WebAssembly side modules for native audio operators. It uses Emscripten
 5.0.3 and links against the published Torch side module used by the
 [TorchVision recipe](../torchvision/).
 
+Download the verified wheel from the
+[GitHub release](https://github.com/seo-rii/pyodide-libs/releases/tag/torchaudio-v2.11.1-pyodide314.0.7.r1).
+
 | Dependency | Exact build |
 | --- | --- |
 | Pyodide | 314.0.7, CPython 3.14.2, wasm32 ABI `2026_0` |
@@ -14,10 +17,9 @@ WebAssembly side modules for native audio operators. It uses Emscripten
 
 Upstream TorchAudio 2.11 uses LibTorch's stable ABI and supports Torch
 2.11 and newer. The wheel pins the exact Torch Wasm artifact used for
-the resulting link and browser tests. CUDA, ROCm, and native audio
-encoding/decoding are outside this CPU build. The upstream public
-`load` and `save` use TorchCodec, which this recipe does not build or
-ship. They retain the normal missing-TorchCodec error.
+the resulting link and browser tests. Install
+[the matching TorchCodec wheel](../torchcodec/) alongside TorchAudio to
+enable CPU audio encoding and decoding with `load` and `save`.
 
 - [Upstream TorchAudio 2.11.1](https://github.com/pytorch/audio/releases/tag/v2.11.1)
 - [TorchAudio upstream installation and optional dependencies](https://github.com/pytorch/audio/blob/v2.11.1/docs/source/installation.rst)

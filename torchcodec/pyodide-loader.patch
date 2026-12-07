@@ -1,0 +1,53 @@
+--- a/torchcodec/_internally_replaced_utils.py
++++ b/torchcodec/_internally_replaced_utils.py
+@@ -7,6 +7,7 @@
+ import functools
+ import importlib
+ import importlib.machinery
++import os
+ import sys
+ import traceback
+ from pathlib import Path
+@@ -44,8 +45,32 @@
+     return ext_specs.origin
+ 
+ 
++@functools.cache
++def _load_wasm_library() -> str:
++    package_dir = Path(__file__).parent
++    torch_dir = Path(torch._C.__file__).parent
++    library = str(package_dir / "libtorchcodec.wasm")
++    variable = "LD_LIBRARY_PATH"
++    previous = os.environ.get(variable)
++    paths = [str(package_dir), str(torch_dir), str(torch_dir.parent / "torch.libs")]
++    if previous:
++        paths.append(previous)
++    os.environ[variable] = os.pathsep.join(paths)
++    try:
++        torch.ops.load_library(library)
++    finally:
++        if previous is None:
++            os.environ.pop(variable, None)
++        else:
++            os.environ[variable] = previous
++    return library
++
++
+ def load_image_library() -> None:
+     """Load the FFmpeg-free image library"""
++    if sys.platform == "emscripten":
++        _load_wasm_library()
++        return
+     image_library_path = _get_extension_path("libtorchcodec_image")
+     torch.ops.load_library(image_library_path)
+ 
+@@ -90,6 +115,9 @@
+     We load them via torch.ops.load_library(), which registers the custom ops
+     with PyTorch's runtime so they're accessible through torch.ops.
+     """
++    if sys.platform == "emscripten":
++        return (7, _load_wasm_library())
++
+     exceptions = []
+     for ffmpeg_major_version in (9, 8, 7, 6, 5, 4):
+         core_library_name = f"libtorchcodec_core{ffmpeg_major_version}"
