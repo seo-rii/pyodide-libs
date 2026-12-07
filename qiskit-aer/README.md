@@ -32,8 +32,9 @@ pybind11 and nlohmann JSON license texts are included.
 
 ## Browser verification
 
-Use the Qiskit 2.4.0 wheel from Trinity's Pyodide add-on recipe. The fixture
-checks the SHA-256 of that wheel and the stock runtime and dependencies.
+Use the published
+[Qiskit 2.4.0 Pyodide wheel](https://jungol.co.kr/sandbox-assets/1.6.0/runtime/pyodide-addons/qiskit-2.4.0-cp310-abi3-pyemscripten_2026_0_wasm32.whl).
+The fixture checks the SHA-256 of that wheel and the stock runtime and dependencies.
 Set `PLAYWRIGHT_MODULE` to a Playwright Core `index.mjs` and
 `CHROMIUM_EXECUTABLE` to a Chromium binary if using existing installations.
 
