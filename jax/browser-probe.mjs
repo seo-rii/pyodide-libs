@@ -23,13 +23,14 @@ const expectedFailure = {
   capsules: ["capsules", null],
   "f2c-forwarded": ["lapack-verified", null],
   compatibility: ["stablehlo-export", null],
+  "compatibility-bf16-broadcast": ["bf16-broadcast", "unreachable"],
 };
 if (!(Object.hasOwn(expectedFailure, scenario)) || positionals.length > 1) {
   throw new Error(`Unknown scenario. Choose ${Object.keys(expectedFailure).join(", ")}.`);
 }
 const bridge = values["personality-bridge"] ? resolve(values["personality-bridge"]) : null;
-if ((scenario === "compatibility") !== Boolean(bridge)) {
-  throw new Error("Pass --personality-bridge only in the compatibility scenario.");
+if (scenario.startsWith("compatibility") !== Boolean(bridge)) {
+  throw new Error("Pass --personality-bridge only in a compatibility scenario.");
 }
 if (bridge && !(await stat(bridge)).isFile()) throw new Error("Expected a personality side module file.");
 const timeout = Number(values.timeout);

@@ -157,6 +157,21 @@ assert 'stablehlo.multiply' in exported.mlir_module()
 True
 `;
 
+const probeFloat32OnesCast = `
+ones_f32 = jnp.ones((4, 3), dtype=jnp.float32)
+ones_bf16 = jax.jit(lambda a: a.astype(jnp.bfloat16))(ones_f32)
+assert ones_bf16.dtype == jnp.bfloat16
+np.testing.assert_array_equal(ones_bf16, np.ones((4, 3)))
+True
+`;
+
+const probeBfloat16Broadcast = `
+ones_direct_bf16 = jnp.ones((4, 3), dtype=jnp.bfloat16)
+assert ones_direct_bf16.dtype == jnp.bfloat16
+np.testing.assert_array_equal(ones_direct_bf16, np.ones((4, 3)))
+True
+`;
+
 async function fetchInput(path) {
   const response = await fetch(path);
   if (!response.ok) throw new Error(`Fixture request failed: ${path} (${response.status})`);
@@ -185,7 +200,7 @@ self.onmessage = async ({ data: { scenario, asyncPython } }) => {
       stages = [["import", importCode], ["device-put", devicePut], ...scenarios.patched,
           ["lapack-verified", probeF2cNumerics]];
     }
-    if (scenario === "compatibility") {
+    if (scenario === "compatibility" || scenario === "compatibility-bf16-broadcast") {
       const bridge = await fetchInput("./personality-bridge.wasm");
       pyodide.FS.writeFile("/tmp/personality-bridge.so", new Uint8Array(await bridge.arrayBuffer()));
       pyodide.runPython(`
@@ -199,6 +214,11 @@ _jax_eh = ctypes.CDLL('/tmp/personality-bridge.so', mode=ctypes.RTLD_GLOBAL)
         scenarios["index-error"].at(-1),
         ...scenarios.patched.filter(([name]) => name !== "device-list" && name !== "diagnostic-iterator"),
         ["lapack-verified", probeF2cNumerics], ["stablehlo-export", probeStableHloExport]];
+      if (scenario === "compatibility-bf16-broadcast") {
+        stages = [["import", importCode], ["device-put", devicePut],
+          ["float32-ones-then-bf16-cast", probeFloat32OnesCast],
+          ["bf16-broadcast", probeBfloat16Broadcast]];
+      }
     }
     for (const [stage, code] of stages) {
       record(stage, { status: "started" });
