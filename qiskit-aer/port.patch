@@ -1,0 +1,261 @@
+--- a/src/framework/utils.hpp
++++ b/src/framework/utils.hpp
+@@ -1272,7 +1272,10 @@
+ size_t get_system_memory_mb();
+ size_t get_system_memory_mb() {
+   size_t total_physical_memory = 0;
+-#if defined(__linux__)
++#if defined(__EMSCRIPTEN__)
++  // Browser workers have no OS memory query. Budget 512 MiB for simulation.
++  total_physical_memory = size_t{512} << 20;
++#elif defined(__linux__)
+   size_t pages = (size_t)sysconf(_SC_PHYS_PAGES);
+   size_t page_size = (size_t)sysconf(_SC_PAGE_SIZE);
+   total_physical_memory = pages * page_size;
+--- a/qiskit_aer/backends/wrappers/bindings.cc
++++ b/qiskit_aer/backends/wrappers/bindings.cc
+@@ -24,6 +24,9 @@
+   int prov;
+   MPI_Init_thread(nullptr,nullptr,MPI_THREAD_MULTIPLE,&prov);
+ #endif
++#ifdef __EMSCRIPTEN__
++    m.def("aer_get_system_memory_mb", &AER::Utils::get_system_memory_mb);
++#endif
+     bind_aer_controller(m);
+     bind_aer_state(m);
+     bind_aer_circuit(m);
+--- a/qiskit_aer/backends/backend_utils.py
++++ b/qiskit_aer/backends/backend_utils.py
+@@ -16,11 +16,11 @@
+ """
+ 
+ import os
++import sys
+ from math import log2
+ 
+ from types import SimpleNamespace
+ 
+-import psutil
+ from qiskit.circuit import QuantumCircuit
+ from qiskit.result import ProbDistribution
+ from qiskit.quantum_info import Clifford
+@@ -31,7 +31,14 @@
+ from .controller_wrappers import aer_initialize_libraries
+ 
+ # Available system memory
+-SYSTEM_MEMORY_GB = psutil.virtual_memory().total / (1024**3)
++if sys.platform == "emscripten":
++    from .controller_wrappers import aer_get_system_memory_mb
++
++    SYSTEM_MEMORY_GB = aer_get_system_memory_mb() / 1024
++else:
++    import psutil
++
++    SYSTEM_MEMORY_GB = psutil.virtual_memory().total / (1024**3)
+ 
+ # Max number of qubits for complex double statevector
+ # given available system memory
+--- a/qiskit_aer/jobs/utils.py
++++ b/qiskit_aer/jobs/utils.py
+@@ -13,12 +13,31 @@
+ """Utility functions for Aer job management."""
+ 
+ import os
++import sys
+ from functools import singledispatch, update_wrapper, wraps
+-from concurrent.futures import ThreadPoolExecutor
++from concurrent.futures import Executor, Future, ThreadPoolExecutor
+ 
+ from qiskit.providers import JobError
+ 
+-DEFAULT_EXECUTOR = ThreadPoolExecutor(max_workers=1)
++class _SerialExecutor(Executor):
++    """Run the default Aer job on the current thread in a Pyodide worker."""
++
++    def submit(self, fn, /, *args, **kwargs):
++        future = Future()
++        future.set_running_or_notify_cancel()
++        try:
++            result = fn(*args, **kwargs)
++        except BaseException as error:
++            future.set_exception(error)
++        else:
++            future.set_result(result)
++        return future
++
++
++if sys.platform == "emscripten":
++    DEFAULT_EXECUTOR = _SerialExecutor()
++else:
++    DEFAULT_EXECUTOR = ThreadPoolExecutor(max_workers=1)
+ 
+ 
+ def _reset_executor_in_child():
+--- a/src/framework/blas_protos.hpp
++++ b/src/framework/blas_protos.hpp
+@@ -28,51 +28,58 @@
+ extern "C" {
+ #endif
+ 
++// Pyodide OpenBLAS uses f2c, whose subroutines return an integer status.
++#ifdef __EMSCRIPTEN__
++using AerFortranSubroutine = int;
++#else
++using AerFortranSubroutine = void;
++#endif
++
+ //===========================================================================
+ // Prototypes for level 3 BLAS
+ //===========================================================================
+ 
+ // Single-Precison Real Matrix-Vector Multiplcation
+-void sgemv_(const char *TransA, const size_t *M, const size_t *N,
++AerFortranSubroutine sgemv_(const char *TransA, const size_t *M, const size_t *N,
+             const float *alpha, const float *A, const size_t *lda,
+             const float *x, const size_t *incx, const float *beta, float *y,
+             const size_t *lincy);
+ // Double-Precison Real Matrix-Vector Multiplcation
+-void dgemv_(const char *TransA, const size_t *M, const size_t *N,
++AerFortranSubroutine dgemv_(const char *TransA, const size_t *M, const size_t *N,
+             const double *alpha, const double *A, const size_t *lda,
+             const double *x, const size_t *incx, const double *beta, double *y,
+             const size_t *lincy);
+ // Single-Precison Complex Matrix-Vector Multiplcation
+-void cgemv_(const char *TransA, const size_t *M, const size_t *N,
++AerFortranSubroutine cgemv_(const char *TransA, const size_t *M, const size_t *N,
+             const std::complex<float> *alpha, const std::complex<float> *A,
+             const size_t *lda, const std::complex<float> *x, const size_t *incx,
+             const std::complex<float> *beta, std::complex<float> *y,
+             const size_t *lincy);
+ // Double-Precison Real Matrix-Vector Multiplcation
+-void zgemv_(const char *TransA, const size_t *M, const size_t *N,
++AerFortranSubroutine zgemv_(const char *TransA, const size_t *M, const size_t *N,
+             const std::complex<double> *alpha, const std::complex<double> *A,
+             const size_t *lda, const std::complex<double> *x,
+             const size_t *incx, const std::complex<double> *beta,
+             std::complex<double> *y, const size_t *lincy);
+ // Single-Precison Real Matrix-Matrix Multiplcation
+-void sgemm_(const char *TransA, const char *TransB, const size_t *M,
++AerFortranSubroutine sgemm_(const char *TransA, const char *TransB, const size_t *M,
+             const size_t *N, const size_t *K, const float *alpha,
+             const float *A, const size_t *lda, const float *B,
+             const size_t *lba, const float *beta, float *C, size_t *ldc);
+ // Double-Precison Real Matrix-Matrix Multiplcation
+-void dgemm_(const char *TransA, const char *TransB, const size_t *M,
++AerFortranSubroutine dgemm_(const char *TransA, const char *TransB, const size_t *M,
+             const size_t *N, const size_t *K, const double *alpha,
+             const double *A, const size_t *lda, const double *B,
+             const size_t *lba, const double *beta, double *C, size_t *ldc);
+ // Single-Precison Complex Matrix-Matrix Multiplcation
+-void cgemm_(const char *TransA, const char *TransB, const size_t *M,
++AerFortranSubroutine cgemm_(const char *TransA, const char *TransB, const size_t *M,
+             const size_t *N, const size_t *K, const std::complex<float> *alpha,
+             const std::complex<float> *A, const size_t *lda,
+             const std::complex<float> *B, const size_t *ldb,
+             const std::complex<float> *beta, std::complex<float> *C,
+             size_t *ldc);
+ // Double-Precison Complex Matrix-Matrix Multiplcation
+-void zgemm_(const char *TransA, const char *TransB, const size_t *M,
++AerFortranSubroutine zgemm_(const char *TransA, const char *TransB, const size_t *M,
+             const size_t *N, const size_t *K, const std::complex<double> *alpha,
+             const std::complex<double> *A, const size_t *lda,
+             const std::complex<double> *B, const size_t *ldb,
+@@ -81,29 +88,29 @@
+ 
+ // Reduces a Single-Precison Complex Hermitian matrix A to real symmetric
+ // tridiagonal form
+-void chetrd_(char *TRANS, int *N, std::complex<float> *A, int *LDA, float *d,
++AerFortranSubroutine chetrd_(char *TRANS, int *N, std::complex<float> *A, int *LDA, float *d,
+              float *e, std::complex<float> *tau, std::complex<float> *work,
+              int *lwork, int *info);
+ 
+ // Reduces a Double-Precison Complex Hermitian matrix A to real symmetric
+ // tridiagonal form T
+-void zhetrd_(char *TRANS, int *N, std::complex<double> *A, int *LDA, double *d,
++AerFortranSubroutine zhetrd_(char *TRANS, int *N, std::complex<double> *A, int *LDA, double *d,
+              double *e, std::complex<double> *tau, std::complex<double> *work,
+              int *lwork, int *info);
+ 
+ // Computes all eigenvalues and, optionally, eigenvectors of a
+ // Single-Precison Complex symmetric positive definite tridiagonal matrix
+-void cpteqr_(char *compz, int *n, float *d, float *e, std::complex<float> *z,
++AerFortranSubroutine cpteqr_(char *compz, int *n, float *d, float *e, std::complex<float> *z,
+              int *ldz, std::complex<float> *work, int *info);
+ 
+ // Computes all eigenvalues and, optionally, eigenvectors of a
+ // Double-Precison Complex symmetric positive definite tridiagonal matrix
+-void zpteqr_(char *compz, int *n, double *d, double *e, std::complex<double> *z,
++AerFortranSubroutine zpteqr_(char *compz, int *n, double *d, double *e, std::complex<double> *z,
+              int *ldz, std::complex<double> *work, int *info);
+ 
+ // Computes selected eigenvalues and, optionally, eigenvectors
+ // of a Single-Precison Complex Hermitian matrix A
+-void cheevx_(char *jobz, char *range, char *uplo, int *n,
++AerFortranSubroutine cheevx_(char *jobz, char *range, char *uplo, int *n,
+              std::complex<float> *a, int *lda, float *vl, float *vu, int *il,
+              int *iu, float *abstol, int *m, float *w, std::complex<float> *z,
+              int *ldz, std::complex<float> *work, int *lwork, float *rwork,
+@@ -111,7 +118,7 @@
+ 
+ // Computes selected eigenvalues and, optionally, eigenvectors
+ // of a Double-Precison Complex Hermitian matrix A
+-void zheevx_(char *jobz, char *range, char *uplo, int *n,
++AerFortranSubroutine zheevx_(char *jobz, char *range, char *uplo, int *n,
+              std::complex<double> *a, int *lda, double *vl, double *vu, int *il,
+              int *iu, double *abstol, int *m, double *w,
+              std::complex<double> *z, int *ldz, std::complex<double> *work,
+@@ -119,13 +126,13 @@
+ 
+ // Computes all eigenvalues and, optionally, eigenvectors
+ // of a Single-Precison Complex Hermitian matrix A (divide and conquer)
+-void cheevd_(char *jobz, char *uplo, int *n, std::complex<float> *a, int *lda,
++AerFortranSubroutine cheevd_(char *jobz, char *uplo, int *n, std::complex<float> *a, int *lda,
+              float *w, std::complex<float> *work, int *lwork, float *rwork,
+              int *lrwork, int *iwork, int *liwork, int *info);
+ 
+ // Computes all eigenvalues and, optionally, eigenvectors
+ // of a Double-Precison Complex Hermitian matrix A (divide and conquer)
+-void zheevd_(char *jobz, char *uplo, int *n, std::complex<double> *a, int *lda,
++AerFortranSubroutine zheevd_(char *jobz, char *uplo, int *n, std::complex<double> *a, int *lda,
+              double *w, std::complex<double> *work, int *lwork, double *rwork,
+              int *lrwork, int *iwork, int *liwork, int *info);
+ 
+--- a/src/framework/lapack_protos.hpp
++++ b/src/framework/lapack_protos.hpp
+@@ -12,9 +12,16 @@
+ extern "C" {
+ #endif
+ 
++// Pyodide OpenBLAS uses f2c, whose subroutines return an integer status.
++#ifdef __EMSCRIPTEN__
++using AerFortranSubroutine = int;
++#else
++using AerFortranSubroutine = void;
++#endif
++
+ // LAPACK SVD function
+ // https://netlib.org/lapack/explore-html/d3/da8/group__complex16_g_esing_gad6f0c85f3cca2968e1ef901d2b6014ee.html
+-void zgesvd_(const char *jobu, const char *jobvt, const size_t *m,
++AerFortranSubroutine zgesvd_(const char *jobu, const char *jobvt, const size_t *m,
+              const size_t *n, std::complex<double> *a, const size_t *lda,
+              double *s, std::complex<double> *u, const size_t *ldu,
+              std::complex<double> *vt, const size_t *ldvt,
+@@ -23,7 +30,7 @@
+ 
+ // D&C approach
+ // https://netlib.org/lapack/explore-html/d3/da8/group__complex16_g_esing_gaccb06ed106ce18814ad7069dcb43aa27.html
+-void zgesdd_(const char *jobz, const size_t *m, const size_t *n,
++AerFortranSubroutine zgesdd_(const char *jobz, const size_t *m, const size_t *n,
+              std::complex<double> *a, const size_t *lda, double *s,
+              std::complex<double> *u, const size_t *ldu,
+              std::complex<double> *vt, const size_t *ldvt,
+--- a/src/controllers/aer_controller.hpp
++++ b/src/controllers/aer_controller.hpp
+@@ -734,6 +734,7 @@
+   default:
+     throw std::runtime_error("Controller:Invalid simulation method");
+   }
++  throw std::runtime_error("Controller:Unsupported simulation device");
+ }
+ 
+ std::vector<Method>
