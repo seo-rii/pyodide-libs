@@ -151,6 +151,8 @@ exception handling, StableHLO export, and a cold Worker restart.
 
 The fixture script downloads the diagnostic inputs and verifies their
 hashes. The repository contains the source patches and tests.
+The [third-party patch notices](licenses/README.md) include the applicable
+upstream license texts and identify the changes for each project.
 
 - [JAX fork and pinned source license](https://github.com/anutosh491/jax/blob/cf107153ae460472d4a8ccb426dffd44c8552f95/LICENSE), Apache-2.0
 - [XLA fork and pinned source license](https://github.com/anutosh491/xla/blob/4a3ed06eee75b376e9aab20211e5ee600790a498/LICENSE), Apache-2.0
