@@ -1,0 +1,11 @@
+{
+  "name": "pyodide-jax-abi-probe",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "playwright-core": "1.63.0"
+  }
+}

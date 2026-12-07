@@ -2,7 +2,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 node_modules/
-build/
+/build/
+torchvision/build/
 dist/
 *.o
 *.whl
