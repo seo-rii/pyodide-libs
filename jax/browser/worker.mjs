@@ -1,3 +1,4 @@
+import { installF2cForwarders } from "./f2c-adapter.mjs";
 import { loadPyodide } from "./pyodide.mjs";
 
 const importCode = `
@@ -115,6 +116,47 @@ assert result['integer_bytes'] == 4
 json.dumps(result)
 `;
 
+const probeF2cNumerics = `
+from jax import lax
+from scipy.linalg import lapack as scipy_lapack
+real = np.array([[4., 1., 1.], [1., 3., 0.], [1., 0., 2.]], dtype=np.float32)
+rhs = np.array([1., 2., 3.], dtype=np.float32)
+res = jax.jit(jnp.linalg.solve)(real, rhs)
+np.testing.assert_allclose(real @ res, rhs, rtol=1e-5, atol=1e-6)
+lu, _, status = scipy_lapack.sgetrf(real)
+assert status == 0 and lu[0, 0] == 4
+chol = jax.jit(jnp.linalg.cholesky)(real)
+np.testing.assert_allclose(chol @ chol.T, real, rtol=1e-5, atol=1e-6)
+q, r = jax.jit(jnp.linalg.qr)(real)
+np.testing.assert_allclose(q @ r, real, rtol=1e-5, atol=1e-6)
+s = jax.jit(lambda a: jnp.linalg.svd(a, compute_uv=False))(real)
+np.testing.assert_allclose(s, np.linalg.svd(real, compute_uv=False), rtol=1e-5, atol=1e-6)
+complex_a = real.astype(np.complex64)
+complex_a[0, 1] += 0.25j
+complex_a[1, 0] -= 0.25j
+complex_ev = jax.jit(jnp.linalg.eigvalsh)(complex_a)
+np.testing.assert_allclose(complex_ev, np.linalg.eigvalsh(complex_a), rtol=1e-5, atol=1e-6)
+with jax.enable_x64():
+    double_a = real.astype(np.float64) * 0.125
+    double_rhs = rhs.astype(np.float64)
+    double_x = jax.jit(jnp.linalg.solve)(double_a, double_rhs)
+    assert double_x.dtype == np.float64
+    np.testing.assert_allclose(double_a @ double_x, double_rhs, rtol=1e-12, atol=1e-12)
+chol_ir = str(jax.jit(jnp.linalg.cholesky).lower(real).compiler_ir(dialect='stablehlo'))
+solve_ir = str(jax.jit(jnp.linalg.solve).lower(real, rhs).compiler_ir(dialect='stablehlo'))
+assert 'lapack_spotrf_ffi' in chol_ir and 'lapack_sgetrf_ffi' in solve_ir
+json.dumps({'solve': np.asarray(res).tolist(), 'cholesky': np.asarray(chol).tolist(), 'svd': np.asarray(s).tolist(), 'eigvalsh': np.asarray(complex_ev).tolist(), 'f64_solve': np.asarray(double_x).tolist(), 'lapack_custom_calls': ['lapack_sgetrf_ffi', 'lapack_spotrf_ffi'], 'scipy_restored': True})
+`;
+
+const probeStableHloExport = `
+from jax import export
+exported = export.export(jax.jit(lambda a: a * a + 1))(
+    jax.ShapeDtypeStruct((4,), jnp.float32)
+)
+assert 'stablehlo.multiply' in exported.mlir_module()
+True
+`;
+
 async function fetchInput(path) {
   const response = await fetch(path);
   if (!response.ok) throw new Error(`Fixture request failed: ${path} (${response.status})`);
@@ -135,7 +177,28 @@ self.onmessage = async ({ data: { scenario, asyncPython } }) => {
     } else {
       const archive = await fetchInput("./forge-source-files.zip");
       pyodide.unpackArchive(await archive.arrayBuffer(), "zip", { extractDir: "/tmp/forge-jax" });
-      stages = [["import", importCode], ["device-put", devicePut], ...scenarios[scenario]];
+      stages = [["import", importCode], ["device-put", devicePut], ...(scenarios[scenario] ?? [])];
+    }
+    if (scenario === "f2c-forwarded") {
+      record("capsule-forwarding", { status: "started" });
+      record("capsule-forwarding", { status: "ok", result: await installF2cForwarders(pyodide) });
+      stages = [["import", importCode], ["device-put", devicePut], ...scenarios.patched,
+          ["lapack-verified", probeF2cNumerics]];
+    }
+    if (scenario === "compatibility") {
+      const bridge = await fetchInput("./personality-bridge.wasm");
+      pyodide.FS.writeFile("/tmp/personality-bridge.so", new Uint8Array(await bridge.arrayBuffer()));
+      pyodide.runPython(`
+import ctypes
+_jax_eh = ctypes.CDLL('/tmp/personality-bridge.so', mode=ctypes.RTLD_GLOBAL)
+`);
+      record("personality-library", {status: "ok"});
+      record("capsule-forwarding", {status: "ok", result: await installF2cForwarders(pyodide)});
+      // Exercise the original DeviceList implementation, including real exceptions.
+      stages = [["import", importCode], ["device-put", devicePut], ...scenarios.iterate,
+        scenarios["index-error"].at(-1),
+        ...scenarios.patched.filter(([name]) => name !== "device-list" && name !== "diagnostic-iterator"),
+        ["lapack-verified", probeF2cNumerics], ["stablehlo-export", probeStableHloExport]];
     }
     for (const [stage, code] of stages) {
       record(stage, { status: "started" });

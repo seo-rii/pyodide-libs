@@ -27,6 +27,35 @@ LAPACK, and StableHLO tests on its matching Forge runtime.
 [Forge CI](https://github.com/emscripten-forge/recipes/actions/runs/40442039358/job/121984484954)
 [Pyodide compatibility discussion](https://github.com/pyodide/pyodide-recipes/issues/187#issuecomment-7123851148)
 
+## Follow-up compatibility tests
+
+Emscripten 6.0.8 added the `__gxx_wasm_personality_v0` entry point used by
+Forge JAX. The Pyodide 314.0.7 host instead exports the earlier
+`_Unwind_CallPersonality`. The tested Wasm exception tag is not mismatched.
+The missing function is called during nanobind's landing pad and the
+outer catch-all then terminates the worker.
+[5.0.3 libunwind](https://github.com/emscripten-core/emscripten/blob/5.0.3/system/lib/libunwind/src/Unwind-wasm.c)
+[6.0.8 libc++abi](https://github.com/emscripten-core/emscripten/blob/6.0.8/system/lib/libcxxabi/src/cxa_personality.cpp)
+
+A small test-only side module forwards the newer entry point to the
+existing Pyodide function. With [the f2c capsule adapters](f2c.md), the
+original Forge binary then passes ordinary `DeviceList` exhaustion and
+`IndexError` without replacing its iterator, followed by JIT, gradients,
+seeded random, LAPACK, and StableHLO export. The worker uses verified,
+unchanged Forge binaries and the stock Pyodide bootstrap. The two adapters
+isolate the incompatibilities, but testing this path does not certify the
+Forge wheel for Pyodide or replace a 5.0.3 rebuild. Both synchronous and
+asynchronous Chromium runs passed the test.
+
+Use the inputs in [the build notes](build/README.md) to build the diagnostic
+bridge. From `jax/`, with the fixture prepared and the browser installed:
+
+```sh
+bash build/side-module/build.sh /path/to/jax /path/to/target/include/python3.14 /tmp/jax-side-module
+node browser-probe.mjs compatibility --personality-bridge /tmp/jax-side-module/personality-bridge.wasm
+node browser-probe.mjs compatibility --async --personality-bridge /tmp/jax-side-module/personality-bridge.wasm
+```
+
 ## Reproduce in Chromium
 
 Use Python 3.10+, `curl`, Node.js 22+, and Chromium with the dependencies

@@ -10,6 +10,7 @@ const { positionals, values } = parseArgs({
   options: {
     async: { type: "boolean", default: false },
     fixture: { type: "string", default: join(import.meta.dirname, ".fixture") },
+    "personality-bridge": { type: "string" },
     timeout: { type: "string", default: "90000" },
   },
 });
@@ -20,10 +21,17 @@ const expectedFailure = {
   dispatch: ["sum", "unreachable"],
   patched: ["lapack", "function signature mismatch"],
   capsules: ["capsules", null],
+  "f2c-forwarded": ["lapack-verified", null],
+  compatibility: ["stablehlo-export", null],
 };
 if (!(Object.hasOwn(expectedFailure, scenario)) || positionals.length > 1) {
-  throw new Error("Scenario must be iterate, index-error, dispatch, patched, or capsules.");
+  throw new Error(`Unknown scenario. Choose ${Object.keys(expectedFailure).join(", ")}.`);
 }
+const bridge = values["personality-bridge"] ? resolve(values["personality-bridge"]) : null;
+if ((scenario === "compatibility") !== Boolean(bridge)) {
+  throw new Error("Pass --personality-bridge only in the compatibility scenario.");
+}
+if (bridge && !(await stat(bridge)).isFile()) throw new Error("Expected a personality side module file.");
 const timeout = Number(values.timeout);
 if (!Number.isSafeInteger(timeout) || timeout < 1) throw new Error("Invalid timeout.");
 
@@ -50,7 +58,10 @@ const server = createServer(async (request, response) => {
     response.writeHead(404).end();
     return;
   }
-  const file = name === "worker.mjs" ? join(import.meta.dirname, "browser", name) : join(fixture, name);
+  const file = name === "personality-bridge.wasm" ? bridge
+    : name === "worker.mjs" || name === "f2c-adapter.mjs" ? join(import.meta.dirname, "browser", name)
+    : join(fixture, name);
+  if (!file) return response.writeHead(404).end();
   const info = await stat(file).catch(() => null);
   if (!info?.isFile()) {
     response.writeHead(404).end();

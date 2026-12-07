@@ -1,0 +1,60 @@
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -18,7 +18,7 @@
+ bazel_dep(name = "rules_python", version = "2.2.0")
+ bazel_dep(name = "zlib", version = "1.3.2")
+ 
+-emsdk_version = "6.0.8"
++emsdk_version = "5.0.3"
+ bazel_dep(name = "emsdk", version = emsdk_version)
+ git_override(
+     module_name = "emsdk",
+--- a/jaxlib/wasm/BUILD.bazel
++++ b/jaxlib/wasm/BUILD.bazel
+@@ -53,7 +53,7 @@
+     name = "xla_extension_side_module",
+     deps = [":xla_extension_impl"],
+     linkopts = [
+-        "-shared",
++        "-sSIDE_MODULE=2",
+         "--oformat=wasm",
+         "-Wl,-Bsymbolic",
+         "-Wl,--export=PyInit__xla",
+@@ -92,7 +92,7 @@
+     linkopts = [
+         "-Wl,--export=Wrapped_PyInit__ifrt_proxy",
+         "-fwasm-exceptions",
+-        "-shared",
++        "-sSIDE_MODULE=2",
+         "--oformat=wasm",
+         "-Wl,-Bsymbolic",
+         "-Wl,--export=PyInit__jax",
+@@ -126,7 +126,7 @@
+     deps = [":hlo_extension_impl"],
+     linkopts = [
+         "-fwasm-exceptions",
+-        "-shared",
++        "-sSIDE_MODULE=2",
+         "--oformat=wasm",
+         "-Wl,-Bsymbolic",
+         "-Wl,--export=PyInit__hlo",
+--- a/jaxlib/wasm/python_extension.bzl
++++ b/jaxlib/wasm/python_extension.bzl
+@@ -23,7 +23,7 @@
+         deps = [name + "_impl"],
+         linkopts = [
+             "-fwasm-exceptions",
+-            "-shared",
++            "-sSIDE_MODULE=2",
+             "--oformat=wasm",
+             "-Wl,-Bsymbolic",
+             "-Wl,--export=PyInit_" + module_name,
+@@ -54,7 +54,7 @@
+         deps = [name + "_impl"],
+         linkopts = [
+             "-fwasm-exceptions",
+-            "-shared",
++            "-sSIDE_MODULE=2",
+             "--oformat=wasm",
+             "-Wl,--export=PyInit_" + module_name,
+         ],

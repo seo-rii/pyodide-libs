@@ -1,0 +1,24 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+BASE = ["-fwasm-exceptions", "-sSUPPORT_LONGJMP=wasm", "-mno-tail-call"]
+SIDE = ["-sSIDE_MODULE=2", "--oformat=wasm"]
+
+cc_binary(
+    name = "provider_side_module",
+    srcs = ["probe-provider.cc"],
+    deps = ["@emscripten_python_headers//:headers"],
+    copts = BASE + ["-fPIC", "-msimd128"],
+    linkopts = BASE + SIDE + ["-Wl,-Bsymbolic", "-Wl,--export=Wrapped_PyInit__jax"],
+)
+
+cc_binary(
+    name = "facade_side_module",
+    srcs = ["jax_pyinit_stub.c"],
+    deps = ["@emscripten_python_headers//:headers"],
+    copts = BASE + ["-fPIC", "-msimd128"],
+    linkopts = BASE + SIDE + ["-Wl,--export=PyInit__jax"],
+)
+
+wasm_cc_binary(name = "provider", cc_target = ":provider_side_module", threads = "off")
+wasm_cc_binary(name = "facade", cc_target = ":facade_side_module", threads = "off")

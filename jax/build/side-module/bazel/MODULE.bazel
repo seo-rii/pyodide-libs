@@ -1,0 +1,11 @@
+module(name = "jax_side_module_probe", version = "0.0.1")
+
+bazel_dep(name = "emsdk", version = "5.0.3")
+bazel_dep(name = "rules_cc", version = "0.2.20")
+
+wasm_headers = use_repo_rule("//:repositories.bzl", "wasm_headers")
+wasm_headers(name = "emscripten_python_headers", environment = "JAX_WASM_PYTHON_INCLUDE")
+installed_emscripten = use_repo_rule("//:repositories.bzl", "installed_emscripten")
+installed_emscripten(name = "local_emscripten_sdk")
+emscripten_deps = use_extension("@emsdk//:emscripten_deps.bzl", "emscripten_deps")
+override_repo(emscripten_deps, emscripten_bin_linux = "local_emscripten_sdk")

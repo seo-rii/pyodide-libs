@@ -1,0 +1,75 @@
+--- a/jaxlib/cpu/lapack.cc
++++ b/jaxlib/cpu/lapack.cc
+@@ -15,6 +15,7 @@
+ 
+ #include <cstdint>
+ #include <memory>
++#include <string_view>
+ 
+ #include "nanobind/nanobind.h"
+ #include "jaxlib/cpu/lapack_kernels.h"
+@@ -29,10 +30,54 @@
+ 
+ using ::xla::ffi::DataType;
+ 
++#if defined(__EMSCRIPTEN__)
++// Pyodide builds SciPy with f2c, whose Fortran SUBROUTINE wrappers
++// return int. A Wasm indirect call expects an exact signature, including
++// its result type. Keep the public JAX kernel typed as void and discard the
++// f2c status in a correctly typed call instead of reinterpreting it as void.
++// In particular, don't apply this to ordinary void capsules from other
++// Wasm SciPy distributions, or to direct C++ LAPACK linking.
++template <typename Kernel, typename Signature = typename Kernel::FnType>
++struct F2cScipySubroutine;
++
++template <typename Kernel, typename... Args>
++struct F2cScipySubroutine<Kernel, void(Args...)> {
++  using Function = int (*)(Args...);
++  inline static Function target = nullptr;
++  static void Call(Args... args) { (void)target(args...); }
++};
++#endif
++
++template <typename Kernel>
++void AssignKernelFn(nb::capsule capsule) {
++#if defined(__EMSCRIPTEN__)
++  const char* name = PyCapsule_GetName(capsule.ptr());
++  if (name == nullptr) {
++    throw nb::value_error("Expected a named SciPy Fortran subroutine capsule");
++  }
++  const std::string_view signature(name);
++  auto starts_with = [signature](std::string_view prefix) {
++    return signature.substr(0, prefix.size()) == prefix;
++  };
++  if (starts_with("int (")) {
++    using Adapter = F2cScipySubroutine<Kernel>;
++    Adapter::target =
++        reinterpret_cast<typename Adapter::Function>(capsule.data());
++    ::jax::AssignKernelFn<Kernel>(&Adapter::Call);
++    return;
++  }
++  if (!starts_with("void (")) {
++    throw nb::value_error(
++        "Expected a void- or int-returning SciPy Fortran subroutine");
++  }
++#endif
++  ::jax::AssignKernelFn<Kernel>(capsule.data());
++}
++
+ template <typename IntType>
+ void RegisterBlasKernels(nb::dict blas_capi) {
+   auto blas_ptr = [&](const char* name) {
+-    return nb::cast<nb::capsule>(blas_capi[name]).data();
++    return nb::cast<nb::capsule>(blas_capi[name]);
+   };
+   AssignKernelFn<TriMatrixEquationSolver<DataType::F32, IntType>>(
+       blas_ptr("strsm"));
+@@ -47,7 +92,7 @@
+ template <typename IntType>
+ void RegisterLapackKernels(nb::dict lapack_capi) {
+   auto lapack_ptr = [&](const char* name) {
+-    return nb::cast<nb::capsule>(lapack_capi[name]).data();
++    return nb::cast<nb::capsule>(lapack_capi[name]);
+   };
+   AssignKernelFn<LuDecomposition<DataType::F32, IntType>>(lapack_ptr("sgetrf"));
+   AssignKernelFn<LuDecomposition<DataType::F64, IntType>>(lapack_ptr("dgetrf"));

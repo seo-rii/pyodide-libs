@@ -42,6 +42,72 @@ expected missing `llvm/Config/llvm-config.h`. Neither result is a complete
 cross-build or a source compatibility verdict. The download, SDK environment,
 and source extraction can consume multiple GiB even before LLVM compilation.
 
+## Link the facade as an actual Pyodide side module
+
+With Emscripten 5.0.3, Forge's `-shared --oformat=wasm` flags do not build
+a loadable module for the unresolved facade. The direct link failed on
+`Wrapped_PyInit__jax` even with `-Wl,--no-entry`. Explicit
+`-sSIDE_MODULE=2` keeps that symbol as a dynamic import. Keep
+`--oformat=wasm` in the Bazel action so its link wrapper can package the
+correct output. [pyodide-5.0.3-link.patch](pyodide-5.0.3-link.patch) selects
+the 5.0.3 SDK and uses those flags on the pinned JAX source. It is a
+wasm32 port ingredient, not a standalone JAX build recipe.
+
+The side-module probe compiles the original `jax_pyinit_stub.c` unchanged.
+A separate small C++ provider supplies `Wrapped_PyInit__jax` for this
+test only. The stock Pyodide 314.0.7 Chromium Worker loads the provider
+globally, imports the facade, exercises a typed C++ exception converted
+to Python `IndexError`, and continues to run afterward. This validates the
+split-module link and exception round trip, not JAX or XLA itself.
+
+```sh
+bash side-module/build.sh /path/to/jax /path/to/target/include/python3.14 /tmp/jax-side-module
+node side-module/browser-smoke.mjs /path/to/pyodide-fixture /tmp/jax-side-module
+```
+
+Use the `../prepare-fixture.py` runtime files or another verified Pyodide
+314.0.7 runtime directory. Run `npm ci` in `jax/` first. The provider is
+synthetic and must not be bundled with `jaxlib`.
+
+The same miniature link also runs through Bazel 8.7.0 and emsdk 5.0.3.
+`--features=wasm_exceptions` selects the correct C++ exception flags. Use
+local execution for the C++ actions that access the symlinked SDK repository.
+The `.wasm` files emitted by the Bazel rules passed the same browser test.
+
+```sh
+bash side-module/build-bazel.sh /path/to/bazel-8.7.0 /path/to/jax /path/to/target/include/python3.14 /path/to/sdk/upstream /tmp/jax-side-bazel
+node side-module/browser-smoke.mjs /path/to/pyodide-fixture /tmp/jax-side-bazel/modules
+```
+
+## Cross-build an LLVM 23.1.2 target component
+
+The follow-up completed CMake/Ninja configuration and built the real
+`LLVMDemangle` archive with Emscripten 5.0.3. It passed a Node demangling
+check. Linking that archive into a separate CPython 3.14.2 side module
+also passed Chromium checks for two C++ symbols, a native `ValueError`
+round trip, and successful execution after the exception. This covers
+one LLVM component, not LLVM/MLIR/LLD as required by XLA.
+
+Use a scratch directory with the pinned LLVM project's top-level
+contents under `source/` and the official SDK root under `sdk/install/`.
+Keep `source/libc/` even for this restricted LLVM build, because the
+configure step validates its headers. On Linux x86_64, stage verified
+23.1.2 native TableGen tools from Conda Forge (not Emscripten Forge target
+archives). Disabling tool installation as well as the `lto` tools avoids a
+shared-library target that the Emscripten CMake platform rejects.
+
+```sh
+scratch=/path/to/scratch
+bash llvm/prepare-host-tools.sh "$scratch/host"
+bash llvm/cross-build-demangle.sh "$scratch"
+export EM_CONFIG="$scratch/llvm-em-config" EM_CACHE="$scratch/llvm-em-cache"
+export PATH="$scratch/sdk/install/emscripten:$scratch/sdk/install/bin:$PATH"
+bash llvm/probe-llvm-pyodide.sh "$scratch/source" "$scratch/llvm-wasm-build" /path/to/target/include/python3.14 /path/to/throwaway-pyodide-fixture
+```
+
+Use a throwaway copy of the verified runtime fixture for the last step,
+which writes `_llvm_pyprobe.so`. The browser setup is the same as above.
+
 ## Work remaining for an actual wheel
 
 1. Make native LLVM/MLIR 23.1.2 and TableGen tools available, then build and
