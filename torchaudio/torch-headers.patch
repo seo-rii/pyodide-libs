@@ -1,0 +1,13 @@
+diff --git a/c10/core/SymInt.h b/c10/core/SymInt.h
+index ad004a5b..0ac43a67 100644
+--- a/c10/core/SymInt.h
++++ b/c10/core/SymInt.h
+@@ -493,7 +493,7 @@ DECLARE_SYMINT_OP(float, SymFloat) // just for completeness
+ 
+ // On OSX size_t is different than uint64_t so we have to
+ // define it separately
+-#if defined(__APPLE__)
++#if defined(__APPLE__) || defined(__EMSCRIPTEN__)
+ DECLARE_SYMINT_OP_INTONLY(size_t, SymInt)
+ DECLARE_SYMINT_OP(size_t, SymInt)
+ #endif
