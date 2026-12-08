@@ -12,6 +12,7 @@ target is Pyodide 314.0.7 with CPython 3.14.2, Emscripten 5.0.3, and
 | [Hugging Face Tokenizers](tokenizers/) | Local encoding, decoding, BPE training and tokenizer JSON round trips validated in Chromium. |
 | [Qiskit Aer](qiskit-aer/) | CPU circuit simulation, noise models and OpenBLAS-backed matrix-product states validated in Chromium. |
 | [ONNX Runtime on Pyodide](onnxruntime/) | Native CPU inference for selected opset 13 models validated in Chromium and wasm-idle 1.6.0. |
+| [hnswlib](hnswlib/) | Single-threaded CPU vector search, index persistence and pickle round trips validated in Chromium. |
 | [JAX](jax/) | Source-built JAX 0.11.2.dev20260824 wheels passed CPU JIT, differentiation, LAPACK, and BF16 in Chromium through wasm-idle 1.6.0. |
 
 Each port documents its upstream source, target, build inputs, and verification.

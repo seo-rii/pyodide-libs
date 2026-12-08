@@ -1,0 +1,504 @@
+--- a/python_bindings/bindings.cpp
++++ b/python_bindings/bindings.cpp
+@@ -4,72 +4,17 @@
+ #include <pybind11/numpy.h>
+ #include <pybind11/stl.h>
+ #include "hnswlib.h"
+-#include <thread>
+-#include <atomic>
+ #include <stdlib.h>
+ #include <assert.h>
+ 
+ namespace py = pybind11;
+ using namespace pybind11::literals;  // needed to bring in _a literal
+ 
+-/*
+- * replacement for the openmp '#pragma omp parallel for' directive
+- * only handles a subset of functionality (no reductions etc)
+- * Process ids from start (inclusive) to end (EXCLUSIVE)
+- *
+- * The method is borrowed from nmslib
+- */
++// Pyodide's main module runs without pthreads.
+ template<class Function>
+-inline void ParallelFor(size_t start, size_t end, size_t numThreads, Function fn) {
+-    if (numThreads <= 0) {
+-        numThreads = std::thread::hardware_concurrency();
+-    }
+-
+-    if (numThreads == 1) {
+-        for (size_t id = start; id < end; id++) {
+-            fn(id, 0);
+-        }
+-    } else {
+-        std::vector<std::thread> threads;
+-        std::atomic<size_t> current(start);
+-
+-        // keep track of exceptions in threads
+-        // https://stackoverflow.com/a/32428427/1713196
+-        std::exception_ptr lastException = nullptr;
+-        std::mutex lastExceptMutex;
+-
+-        for (size_t threadId = 0; threadId < numThreads; ++threadId) {
+-            threads.push_back(std::thread([&, threadId] {
+-                while (true) {
+-                    size_t id = current.fetch_add(1);
+-
+-                    if (id >= end) {
+-                        break;
+-                    }
+-
+-                    try {
+-                        fn(id, threadId);
+-                    } catch (...) {
+-                        std::unique_lock<std::mutex> lastExcepLock(lastExceptMutex);
+-                        lastException = std::current_exception();
+-                        /*
+-                         * This will work even when current is the largest value that
+-                         * size_t can fit, because fetch_add returns the previous value
+-                         * before the increment (what will result in overflow
+-                         * and produce 0 instead of current + 1).
+-                         */
+-                        current = end;
+-                        break;
+-                    }
+-                }
+-            }));
+-        }
+-        for (auto &thread : threads) {
+-            thread.join();
+-        }
+-        if (lastException) {
+-            std::rethrow_exception(lastException);
+-        }
++inline void SerialFor(size_t start, size_t end, Function fn) {
++    for (size_t id = start; id < end; id++) {
++        fn(id);
+     }
+ }
+ 
+@@ -98,7 +43,7 @@
+     if (buffer.ndim != 2 && buffer.ndim != 1) {
+         char msg[256];
+         snprintf(msg, sizeof(msg),
+-            "Input vector data wrong shape. Number of dimensions %d. Data must be a 1D or 2D array.",
++            "Input vector data wrong shape. Number of dimensions %zd. Data must be a 1D or 2D array.",
+             buffer.ndim);
+         throw std::runtime_error(msg);
+     }
+@@ -122,7 +67,7 @@
+               (ids_numpy.ndim == 0 && feature_rows == 1))) {
+             char msg[256];
+             snprintf(msg, sizeof(msg),
+-                "The input label shape %d does not match the input data vector shape %d",
++                "The input label shape %zd does not match the input data vector shape %zu",
+                 ids_numpy.ndim, feature_rows);
+             throw std::runtime_error(msg);
+         }
+@@ -155,7 +100,6 @@
+     bool index_inited;
+     bool ep_added;
+     bool normalize;
+-    int num_threads_default;
+     hnswlib::labeltype cur_l;
+     hnswlib::HierarchicalNSW<dist_t>* appr_alg;
+     hnswlib::SpaceInterface<float>* l2space;
+@@ -176,7 +120,6 @@
+         appr_alg = NULL;
+         ep_added = true;
+         index_inited = false;
+-        num_threads_default = std::thread::hardware_concurrency();
+ 
+         default_ef = 10;
+     }
+@@ -214,9 +157,7 @@
+     }
+ 
+ 
+-    void set_num_threads(int num_threads) {
+-        this->num_threads_default = num_threads;
+-    }
++    void set_num_threads(int) {}  // Keep the Python API on this single-threaded build.
+ 
+     size_t indexFileSize() const {
+         return appr_alg->indexFileSize();
+@@ -248,11 +189,9 @@
+     }
+ 
+ 
+-    void addItems(py::object input, py::object ids_ = py::none(), int num_threads = -1, bool replace_deleted = false) {
++    void addItems(py::object input, py::object ids_ = py::none(), int /*num_threads*/ = -1, bool replace_deleted = false) {
+         py::array_t < dist_t, py::array::c_style | py::array::forcecast > items(input);
+         auto buffer = items.request();
+-        if (num_threads <= 0)
+-            num_threads = num_threads_default;
+ 
+         size_t rows, features;
+         get_input_array_shapes(buffer, &rows, &features);
+@@ -260,11 +199,6 @@
+         if (features != dim)
+             throw std::runtime_error("Wrong dimensionality of the vectors");
+ 
+-        // avoid using threads when the number of additions is small:
+-        if (rows <= num_threads * 4) {
+-            num_threads = 1;
+-        }
+-
+         std::vector<size_t> ids = get_input_ids_and_check_shapes(ids_, rows);
+ 
+         {
+@@ -284,19 +218,18 @@
+ 
+             py::gil_scoped_release l;
+             if (normalize == false) {
+-                ParallelFor(start, rows, num_threads, [&](size_t row, size_t threadId) {
++                SerialFor(start, rows, [&](size_t row) {
+                     size_t id = ids.size() ? ids.at(row) : (cur_l + row);
+                     appr_alg->addPoint((void*)items.data(row), (size_t)id, replace_deleted);
+                     });
+             } else {
+-                std::vector<float> norm_array(num_threads * dim);
+-                ParallelFor(start, rows, num_threads, [&](size_t row, size_t threadId) {
++                std::vector<float> norm_array(dim);
++                SerialFor(start, rows, [&](size_t row) {
+                     // normalize vector:
+-                    size_t start_idx = threadId * dim;
+-                    normalize_vector((float*)items.data(row), (norm_array.data() + start_idx));
++                    normalize_vector((float*)items.data(row), norm_array.data());
+ 
+                     size_t id = ids.size() ? ids.at(row) : (cur_l + row);
+-                    appr_alg->addPoint((void*)(norm_array.data() + start_idx), (size_t)id, replace_deleted);
++                    appr_alg->addPoint((void*)norm_array.data(), (size_t)id, replace_deleted);
+                     });
+             }
+             cur_l += rows;
+@@ -332,9 +265,7 @@
+         if (return_type == "list") {
+             return py::cast(data);
+         }
+-        if (return_type == "numpy") {
+-            return py::array_t< data_t, py::array::c_style | py::array::forcecast >(py::cast(data));
+-        }
++        return py::array_t< data_t, py::array::c_style | py::array::forcecast >(py::cast(data));
+     }
+ 
+ 
+@@ -362,15 +293,17 @@
+                 link_npy_size += linkListSize;
+         }
+ 
+-        char* data_level0_npy = (char*)malloc(level0_npy_size);
+-        char* link_list_npy = (char*)malloc(link_npy_size);
+-        int* element_levels_npy = (int*)malloc(appr_alg->element_levels_.size() * sizeof(int));
+-
+-        hnswlib::labeltype* label_lookup_key_npy = (hnswlib::labeltype*)malloc(appr_alg->label_lookup_.size() * sizeof(hnswlib::labeltype));
+-        hnswlib::tableint* label_lookup_val_npy = (hnswlib::tableint*)malloc(appr_alg->label_lookup_.size() * sizeof(hnswlib::tableint));
+-
+-        memset(label_lookup_key_npy, -1, appr_alg->label_lookup_.size() * sizeof(hnswlib::labeltype));
+-        memset(label_lookup_val_npy, -1, appr_alg->label_lookup_.size() * sizeof(hnswlib::tableint));
++        py::array_t<char> data_level0(level0_npy_size);
++        py::array_t<char> link_list(link_npy_size);
++        py::array_t<int> element_levels(appr_alg->element_levels_.size());
++        py::array_t<hnswlib::labeltype> label_lookup_key(appr_alg->label_lookup_.size());
++        py::array_t<hnswlib::tableint> label_lookup_val(appr_alg->label_lookup_.size());
++
++        auto* data_level0_npy = data_level0.mutable_data();
++        auto* link_list_npy = link_list.mutable_data();
++        auto* element_levels_npy = element_levels.mutable_data();
++        auto* label_lookup_key_npy = label_lookup_key.mutable_data();
++        auto* label_lookup_val_npy = label_lookup_val.mutable_data();
+ 
+         size_t idx = 0;
+         for (auto it = appr_alg->label_lookup_.begin(); it != appr_alg->label_lookup_.end(); ++it) {
+@@ -391,22 +324,6 @@
+             }
+         }
+ 
+-        py::capsule free_when_done_l0(data_level0_npy, [](void* f) {
+-            delete[] f;
+-            });
+-        py::capsule free_when_done_lvl(element_levels_npy, [](void* f) {
+-            delete[] f;
+-            });
+-        py::capsule free_when_done_lb(label_lookup_key_npy, [](void* f) {
+-            delete[] f;
+-            });
+-        py::capsule free_when_done_id(label_lookup_val_npy, [](void* f) {
+-            delete[] f;
+-            });
+-        py::capsule free_when_done_ll(link_list_npy, [](void* f) {
+-            delete[] f;
+-            });
+-
+         /*  TODO: serialize state of random generators appr_alg->level_generator_ and appr_alg->update_probability_generator_  */
+         /*        for full reproducibility / to avoid re-initializing generators inside Index::createFromParams         */
+ 
+@@ -429,36 +346,11 @@
+             "size_links_per_element"_a = appr_alg->size_links_per_element_,
+             "allow_replace_deleted"_a = appr_alg->allow_replace_deleted_,
+ 
+-            "label_lookup_external"_a = py::array_t<hnswlib::labeltype>(
+-                { appr_alg->label_lookup_.size() },  // shape
+-                { sizeof(hnswlib::labeltype) },  // C-style contiguous strides for each index
+-                label_lookup_key_npy,  // the data pointer
+-                free_when_done_lb),
+-
+-            "label_lookup_internal"_a = py::array_t<hnswlib::tableint>(
+-                { appr_alg->label_lookup_.size() },  // shape
+-                { sizeof(hnswlib::tableint) },  // C-style contiguous strides for each index
+-                label_lookup_val_npy,  // the data pointer
+-                free_when_done_id),
+-
+-            "element_levels"_a = py::array_t<int>(
+-                { appr_alg->element_levels_.size() },  // shape
+-                { sizeof(int) },  // C-style contiguous strides for each index
+-                element_levels_npy,  // the data pointer
+-                free_when_done_lvl),
+-
+-            // linkLists_,element_levels_,data_level0_memory_
+-            "data_level0"_a = py::array_t<char>(
+-                { level0_npy_size },  // shape
+-                { sizeof(char) },  // C-style contiguous strides for each index
+-                data_level0_npy,  // the data pointer
+-                free_when_done_l0),
+-
+-            "link_lists"_a = py::array_t<char>(
+-                { link_npy_size },  // shape
+-                { sizeof(char) },  // C-style contiguous strides for each index
+-                link_list_npy,  // the data pointer
+-                free_when_done_ll));
++            "label_lookup_external"_a = std::move(label_lookup_key),
++            "label_lookup_internal"_a = std::move(label_lookup_val),
++            "element_levels"_a = std::move(element_levels),
++            "data_level0"_a = std::move(data_level0),
++            "link_lists"_a = std::move(link_list));
+     }
+ 
+ 
+@@ -470,7 +362,7 @@
+             "index_inited"_a = index_inited,
+             "ep_added"_a = ep_added,
+             "normalize"_a = normalize,
+-            "num_threads"_a = num_threads_default,
++            "num_threads"_a = 1,
+             "seed"_a = seed);
+ 
+         if (index_inited == false)
+@@ -508,7 +400,6 @@
+ 
+         new_index->index_inited = index_inited_;
+         new_index->ep_added = d["ep_added"].cast<bool>();
+-        new_index->num_threads_default = d["num_threads"].cast<int>();
+         new_index->default_ef = d["ef"].cast<size_t>();
+ 
+         if (index_inited_)
+@@ -612,35 +503,27 @@
+     py::object knnQuery_return_numpy(
+         py::object input,
+         size_t k = 1,
+-        int num_threads = -1,
++        int /*num_threads*/ = -1,
+         const std::function<bool(hnswlib::labeltype)>& filter = nullptr) {
+         py::array_t < dist_t, py::array::c_style | py::array::forcecast > items(input);
+         auto buffer = items.request();
+-        hnswlib::labeltype* data_numpy_l;
+-        dist_t* data_numpy_d;
+         size_t rows, features;
++        get_input_array_shapes(buffer, &rows, &features);
++        if (features != dim)
++            throw std::runtime_error("Wrong dimensionality of the vectors");
+ 
+-        if (num_threads <= 0)
+-            num_threads = num_threads_default;
++        py::array_t<hnswlib::labeltype> labels({rows, k});
++        py::array_t<dist_t> distances({rows, k});
++        auto* data_numpy_l = labels.mutable_data();
++        auto* data_numpy_d = distances.mutable_data();
+ 
+         {
+             py::gil_scoped_release l;
+-            get_input_array_shapes(buffer, &rows, &features);
+-
+-            // avoid using threads when the number of searches is small:
+-            if (rows <= num_threads * 4) {
+-                num_threads = 1;
+-            }
+-
+-            data_numpy_l = new hnswlib::labeltype[rows * k];
+-            data_numpy_d = new dist_t[rows * k];
+-
+-            // Warning: search with a filter works slow in python in multithreaded mode. For best performance set num_threads=1
+             CustomFilterFunctor idFilter(filter);
+             CustomFilterFunctor* p_idFilter = filter ? &idFilter : nullptr;
+ 
+             if (normalize == false) {
+-                ParallelFor(0, rows, num_threads, [&](size_t row, size_t threadId) {
++                SerialFor(0, rows, [&](size_t row) {
+                     std::priority_queue<std::pair<dist_t, hnswlib::labeltype >> result = appr_alg->searchKnn(
+                         (void*)items.data(row), k, p_idFilter);
+                     if (result.size() != k)
+@@ -654,15 +537,12 @@
+                     }
+                 });
+             } else {
+-                std::vector<float> norm_array(num_threads * features);
+-                ParallelFor(0, rows, num_threads, [&](size_t row, size_t threadId) {
+-                    float* data = (float*)items.data(row);
+-
+-                    size_t start_idx = threadId * dim;
+-                    normalize_vector((float*)items.data(row), (norm_array.data() + start_idx));
++                std::vector<float> norm_array(features);
++                SerialFor(0, rows, [&](size_t row) {
++                    normalize_vector((float*)items.data(row), norm_array.data());
+ 
+                     std::priority_queue<std::pair<dist_t, hnswlib::labeltype >> result = appr_alg->searchKnn(
+-                        (void*)(norm_array.data() + start_idx), k, p_idFilter);
++                        (void*)norm_array.data(), k, p_idFilter);
+                     if (result.size() != k)
+                         throw std::runtime_error(
+                             "Cannot return the results in a contiguous 2D array. Probably ef or M is too small");
+@@ -675,25 +555,7 @@
+                 });
+             }
+         }
+-        py::capsule free_when_done_l(data_numpy_l, [](void* f) {
+-            delete[] f;
+-            });
+-        py::capsule free_when_done_d(data_numpy_d, [](void* f) {
+-            delete[] f;
+-            });
+-
+-        return py::make_tuple(
+-            py::array_t<hnswlib::labeltype>(
+-                { rows, k },  // shape
+-                { k * sizeof(hnswlib::labeltype),
+-                  sizeof(hnswlib::labeltype) },  // C-style contiguous strides for each index
+-                data_numpy_l,  // the data pointer
+-                free_when_done_l),
+-            py::array_t<dist_t>(
+-                { rows, k },  // shape
+-                { k * sizeof(dist_t), sizeof(dist_t) },  // C-style contiguous strides for each index
+-                data_numpy_d,  // the data pointer
+-                free_when_done_d));
++        return py::make_tuple(std::move(labels), std::move(distances));
+     }
+ 
+ 
+@@ -731,7 +593,6 @@
+     int dim;
+     bool index_inited;
+     bool normalize;
+-    int num_threads_default;
+ 
+     hnswlib::labeltype cur_l;
+     hnswlib::BruteforceSearch<dist_t>* alg;
+@@ -752,8 +613,6 @@
+         }
+         alg = NULL;
+         index_inited = false;
+-
+-        num_threads_default = std::thread::hardware_concurrency();
+     }
+ 
+ 
+@@ -774,9 +633,7 @@
+     }
+ 
+ 
+-    void set_num_threads(int num_threads) {
+-        this->num_threads_default = num_threads;
+-    }
++    void set_num_threads(int) {}  // Keep the Python API on this single-threaded build.
+ 
+ 
+     void init_new_index(const size_t maxElements) {
+@@ -850,28 +707,26 @@
+     py::object knnQuery_return_numpy(
+         py::object input,
+         size_t k = 1,
+-        int num_threads = -1,
++        int /*num_threads*/ = -1,
+         const std::function<bool(hnswlib::labeltype)>& filter = nullptr) {
+         py::array_t < dist_t, py::array::c_style | py::array::forcecast > items(input);
+         auto buffer = items.request();
+-        hnswlib::labeltype *data_numpy_l;
+-        dist_t *data_numpy_d;
+         size_t rows, features;
++        get_input_array_shapes(buffer, &rows, &features);
++        if (features != dim)
++            throw std::runtime_error("Wrong dimensionality of the vectors");
+ 
+-        if (num_threads <= 0)
+-            num_threads = num_threads_default;
++        py::array_t<hnswlib::labeltype> labels({rows, k});
++        py::array_t<dist_t> distances({rows, k});
++        auto* data_numpy_l = labels.mutable_data();
++        auto* data_numpy_d = distances.mutable_data();
+ 
+         {
+             py::gil_scoped_release l;
+-            get_input_array_shapes(buffer, &rows, &features);
+-
+-            data_numpy_l = new hnswlib::labeltype[rows * k];
+-            data_numpy_d = new dist_t[rows * k];
+-
+             CustomFilterFunctor idFilter(filter);
+             CustomFilterFunctor* p_idFilter = filter ? &idFilter : nullptr;
+ 
+-            ParallelFor(0, rows, num_threads, [&](size_t row, size_t threadId) {
++            SerialFor(0, rows, [&](size_t row) {
+                 std::priority_queue<std::pair<dist_t, hnswlib::labeltype >> result = alg->searchKnn(
+                     (void*)items.data(row), k, p_idFilter);
+                 for (int i = k - 1; i >= 0; i--) {
+@@ -883,32 +738,12 @@
+             });
+         }
+ 
+-        py::capsule free_when_done_l(data_numpy_l, [](void *f) {
+-            delete[] f;
+-        });
+-        py::capsule free_when_done_d(data_numpy_d, [](void *f) {
+-            delete[] f;
+-        });
+-
+-
+-        return py::make_tuple(
+-                py::array_t<hnswlib::labeltype>(
+-                        { rows, k },  // shape
+-                        { k * sizeof(hnswlib::labeltype),
+-                          sizeof(hnswlib::labeltype)},  // C-style contiguous strides for each index
+-                        data_numpy_l,  // the data pointer
+-                        free_when_done_l),
+-                py::array_t<dist_t>(
+-                        { rows, k },  // shape
+-                        { k * sizeof(dist_t), sizeof(dist_t) },  // C-style contiguous strides for each index
+-                        data_numpy_d,  // the data pointer
+-                        free_when_done_d));
++        return py::make_tuple(std::move(labels), std::move(distances));
+     }
+ };
+ 
+ 
+-PYBIND11_PLUGIN(hnswlib) {
+-        py::module m("hnswlib");
++PYBIND11_MODULE(hnswlib, m) {
+ 
+         py::class_<Index<float>>(m, "Index")
+         .def(py::init(&Index<float>::createFromParams), py::arg("params"))
+@@ -952,7 +787,7 @@
+         .def("get_current_count", &Index<float>::getCurrentCount)
+         .def_readonly("space", &Index<float>::space_name)
+         .def_readonly("dim", &Index<float>::dim)
+-        .def_readwrite("num_threads", &Index<float>::num_threads_default)
++        .def_property("num_threads", [](const Index<float>&) { return 1; }, &Index<float>::set_num_threads)
+         .def_property("ef",
+           [](const Index<float> & index) {
+             return index.index_inited ? index.appr_alg->ef_ : index.default_ef;
+@@ -1008,6 +843,5 @@
+         })
+         .def("get_max_elements", &BFIndex<float>::getMaxElements)
+         .def("get_current_count", &BFIndex<float>::getCurrentCount)
+-        .def_readwrite("num_threads", &BFIndex<float>::num_threads_default);
+-        return m.ptr();
++        .def_property("num_threads", [](const BFIndex<float>&) { return 1; }, &BFIndex<float>::set_num_threads);
+ }
