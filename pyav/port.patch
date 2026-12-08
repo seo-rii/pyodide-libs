@@ -1,0 +1,42 @@
+--- a/setup.py
++++ b/setup.py
+@@ -128,7 +128,24 @@
+         del sys.argv[i]
+ 
+ # Locate ffmpeg libraries and headers.
+-if FFMPEG_DIR is not None:
++wasm_prefix = os.environ.get("PYAV_WASM_FFMPEG_PREFIX")
++wasm_compile_args = []
++wasm_link_args = []
++if wasm_prefix:
++    prefix = pathlib.Path(wasm_prefix)
++    extension_extra = {
++        "include_dirs": [str(prefix / "include")],
++        "libraries": [],
++        "library_dirs": [],
++    }
++    wasm_compile_args = ["-include", str(prefix / "include" / "pyav_ffmpeg_symbols.h")]
++    wasm_link_args = [
++        str(prefix / "lib" / "libpyav_ffmpeg.wasm"),
++        "-Wl,--rpath,$ORIGIN",
++        "-Wl,--rpath,$ORIGIN/..",
++    ]
++    options["build_ext"] = {"parallel": os.environ.get("BUILD_JOBS", "2")}
++elif FFMPEG_DIR is not None:
+     extension_extra = get_config_from_directory(FFMPEG_DIR)
+ elif platform.system() != "Windows":
+     extension_extra = get_config_from_pkg_config()
+@@ -159,6 +176,8 @@
+         include_dirs=[*extra_include_dirs, *extension_extra["include_dirs"]],
+         libraries=extension_extra["libraries"],
+         library_dirs=extension_extra["library_dirs"],
++        extra_compile_args=wasm_compile_args,
++        extra_link_args=wasm_link_args,
+         define_macros=define_macros,
+         py_limited_api=py_limited_api,
+     )
+--- a/av/about.py
++++ b/av/about.py
+@@ -1 +1 @@
+-__version__ = "19.0.2"
++__version__ = "19.0.2+pyodide314.0.7.r1"
